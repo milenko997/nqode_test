@@ -19,7 +19,7 @@ cp .env.example .env        # then put your key in .env
 Get a free key at [aistudio.google.com/api-keys](https://aistudio.google.com/api-keys) and set it in `.env` as
 `GEMINI_API_KEY=...` (an environment variable with the same name also works). `.env` is ignored by git.
 
-A first run takes about 4 minutes because of the rate limit. Answers are cached in `.cache/`, so later runs take
+A first run takes about 4 to 6 minutes because of the rate limit and retries. Answers are cached in `.cache/`, so later runs take
 seconds. Use `--no-cache` to ask the model again, `--rpm` to change the request rate, and `--help` for the other options.
 
 ```bash

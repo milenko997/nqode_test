@@ -57,7 +57,7 @@ def decide(claim: Claim, doc: Extraction, duplicates: list[str], pdf_text: str, 
                       "Check which claim is valid and make sure it is paid only once.")
     if doc.is_credit_note or total < 0:
         return result(Decision.MANUAL_REVIEW,
-                      f"This is a credit note for {total} EUR from {doc.vendor}.",
+                      f"This is a credit note for {total} EUR from {doc.vendor.rstrip('.')}.",
                       "Check that the original purchase was reimbursed and that the refund is settled against it.")
 
     # 2. Cases where the extracted facts cannot be trusted enough to decide.
