@@ -1,6 +1,7 @@
 from decimal import Decimal
 from types import SimpleNamespace
 
+import httpx2
 import pytest
 from google.genai import errors
 
@@ -38,10 +39,19 @@ def make(tmp_path, monkeypatch):
 
 
 def test_recovers_from_temporary_errors_and_caches(make):
-    extractor, sleeps = make(api_error(429), api_error(503), SimpleNamespace(text="not json"), GOOD)
+    extractor, sleeps = make(api_error(429), api_error(503), SimpleNamespace(text="not json"),
+                             errors.UnknownApiResponseError("bad body"),
+                             SimpleNamespace(text=GOOD.text.replace("10.0", "NaN")), GOOD)
     assert extractor.extract(CLAIM, b"pdf").total == 10
     assert len(sleeps) >= 3
     assert extractor.extract(CLAIM, b"pdf").total == 10  # from cache, the queue is empty
+
+
+def test_answer_is_kept_when_the_cache_cannot_be_written(make, tmp_path):
+    extractor, _ = make(GOOD)
+    extractor.cache_dir = tmp_path / "file"
+    extractor.cache_dir.write_text("not a folder")
+    assert extractor.extract(CLAIM, b"pdf").total == 10
 
 
 def test_permanent_error_is_not_retried(make):
@@ -53,6 +63,32 @@ def test_permanent_error_is_not_retried(make):
 @pytest.mark.parametrize("error", [api_error(429, "GenerateRequestsPerDayPerProject"), api_error(404)])
 def test_blocked_service_stops_further_requests(make, error):
     extractor, _ = make(error)
+    assert extractor.blocked is None
     for _ in range(2):
         with pytest.raises(ServiceBlocked):
             extractor.extract(CLAIM, b"pdf")
+    assert extractor.blocked
+
+
+def test_gives_up_after_the_last_attempt(make):
+    extractor, _ = make(*[httpx2.ConnectError("down")] * 6)
+    with pytest.raises(ExtractionError, match="after 6 attempts"):
+        extractor.extract(CLAIM, b"pdf")
+
+
+def test_damaged_cache_is_read_again(make, tmp_path):
+    extractor, _ = make(GOOD, GOOD)
+    extractor.extract(CLAIM, b"pdf")
+    for entry in tmp_path.glob("*.json"):
+        entry.write_text("{broken")
+    assert extractor.extract(CLAIM, b"pdf").total == 10
+
+
+def test_requests_are_spaced_to_the_rate_limit(make, monkeypatch):
+    extractor, _ = make(GOOD, GOOD, GOOD)
+    clock = [0.0]
+    monkeypatch.setattr(extract.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(extract.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    for pdf in (b"a", b"b", b"c"):
+        extractor.extract(CLAIM, pdf)
+    assert clock[0] == pytest.approx(2 * 60 / 12)

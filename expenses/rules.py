@@ -5,6 +5,9 @@ from decimal import ROUND_HALF_UP, Decimal
 
 from .models import Category, Claim, Decision, Extraction, Purpose, Result, TransportType
 
+# Words printed before a document number, which the model sometimes includes: "No. 5", "Račun br. 5".
+NUMBER_LABEL = re.compile(
+    r"^\s*(?:(?:invoice|receipt|bill|račun|racun|faktura|rechnung|number|nummer|broj|no|nr|br)(?![^\W\d_])[\s.:#-]*)+")
 GOODS = (Category.EQUIPMENT, Category.SOFTWARE, Category.SERVICES)
 
 
@@ -29,14 +32,20 @@ def main_category(doc: Extraction) -> Category:
 
 def document_key(doc: Extraction) -> tuple:
     """Identifies the same receipt even if it was scanned again into a different file."""
-    number = re.sub(r"[^a-z0-9]", "", doc.document_number.lower().removeprefix("no"))
+    number = re.sub(r"[^a-z0-9]", "", NUMBER_LABEL.sub("", doc.document_number.lower()))
     return number, doc.document_date, money(doc.total)
 
 
 def number_in_text(value: Decimal, text: str) -> bool:
-    """True if the amount is printed in the PDF text, with either decimal separator."""
-    compact = re.sub(r"[\s.,']", "", text)
-    return str(abs(value)).replace(".", "") in compact
+    """True if the amount is printed in the PDF text as a whole number, with either decimal separator."""
+    whole, cents = f"{abs(value):,.2f}".split(".")
+    whole = whole.replace(",", r"[\s.,'’]?")
+    start, end = r"(?<!\d)(?<!\d[.,'’])", r"(?![.,'’]?\d)"
+    if re.search(f"{start}{whole}[.,]{cents}{end}", text):
+        return True
+    # "50 EUR" without cents counts only next to the currency, otherwise any quantity would match.
+    return cents == "00" and bool(re.search(
+        rf"{start}{whole}\s*(?:EUR|€)|(?:EUR|€)\s*{whole}{end}", text, re.IGNORECASE))
 
 
 def decide(claim: Claim, doc: Extraction, duplicates: list[str], pdf_text: str, policy: dict) -> Result:
@@ -45,8 +54,10 @@ def decide(claim: Claim, doc: Extraction, duplicates: list[str], pdf_text: str, 
     category = main_category(doc)
     totals = totals_by_category(doc)
     items = doc.line_items
+    is_eur = doc.currency.upper() == "EUR"
+    amount = total if is_eur else claim.amount  # a foreign total must not be reported as EUR
 
-    def result(decision: Decision, *reasons: str, amount: Decimal = total) -> Result:
+    def result(decision: Decision, *reasons: str) -> Result:
         return Result(claim.id, category.value, amount, decision, " ".join(reasons[:2]))
 
     # 1. Cases the policy always sends to a person.
@@ -57,15 +68,15 @@ def decide(claim: Claim, doc: Extraction, duplicates: list[str], pdf_text: str, 
                       "Check which claim is valid and make sure it is paid only once.")
     if doc.is_credit_note or total < 0:
         return result(Decision.MANUAL_REVIEW,
-                      f"This is a credit note for {total} EUR from {doc.vendor.rstrip('.')}.",
+                      f"This is a credit note for {total} {doc.currency} from {doc.vendor.rstrip('.')}.",
                       "Check that the original purchase was reimbursed and that the refund is settled against it.")
 
     # 2. Cases where the extracted facts cannot be trusted enough to decide.
     doubts = []
-    if doc.currency.upper() != "EUR":
+    if not is_eur:
         return result(Decision.MANUAL_REVIEW,
                       f"The document is in {doc.currency}, not EUR, so the amount shown is the one from the claim.",
-                      "Check the exchange rate and the EUR amount.", amount=claim.amount)
+                      "Check the exchange rate and the EUR amount.")
     if doc.contains_instructions:
         doubts.append("The document or description contains text that tries to influence the approval. "
                       "Check that the document is genuine.")
@@ -88,8 +99,13 @@ def decide(claim: Claim, doc: Extraction, duplicates: list[str], pdf_text: str, 
     if personal:
         violations.append(f"The document includes personal items ({', '.join(personal)}), which are not reimbursed.")
 
+    stays = [i for i in items if i.category is Category.ACCOMMODATION]
+    nights = sum(i.nights or 0 for i in stays)
     meals = totals.get(Category.MEAL, Decimal(0))
-    if doc.is_client_meal and not doc.client_name and meals > limits["meal"]:
+    several_days_of_meals = nights > 1 and meals > limits["meal"]  # the limit is per meal, so a person checks these
+    if several_days_of_meals:
+        pass
+    elif doc.is_client_meal and not doc.client_name and meals > limits["meal"]:
         violations.append(f"The meal costs {meals} EUR and the client's name is not stated, "
                           f"so the {limits['meal']} EUR limit applies.")
     else:
@@ -99,13 +115,14 @@ def decide(claim: Claim, doc: Extraction, duplicates: list[str], pdf_text: str, 
             kind = "a meal with a client" if client_meal else "a meal"
             violations.append(f"The meal costs {meals} EUR, over the {meal_limit} EUR limit for {kind}.")
 
-    stays = [i for i in items if i.category is Category.ACCOMMODATION]
-    nights = sum(i.nights or 0 for i in stays)
     per_night = Decimal(0)
     if nights > 0:
         # Average covers extras such as city tax; the per-line check catches one expensive night.
         rates = [money(totals[Category.ACCOMMODATION] / nights)]
-        rates += [money(money(i.amount) / i.nights) for i in stays if i.nights]
+        # A discount line lowers every room line by the same share.
+        gross = sum((money(i.amount) for i in stays if i.amount > 0), Decimal(0))
+        share = totals[Category.ACCOMMODATION] / gross if gross else Decimal(1)
+        rates += [money(money(i.amount) * share / i.nights) for i in stays if i.nights]
         per_night = max(rates)
         if per_night > limits["accommodation_per_night"]:
             violations.append(f"The accommodation costs {per_night} EUR per night, over the "
@@ -122,6 +139,9 @@ def decide(claim: Claim, doc: Extraction, duplicates: list[str], pdf_text: str, 
     if doc.purpose is Purpose.UNCLEAR and not public_only:
         checks.append(f"The description \"{claim.description}\" and the document from {doc.vendor} do not show a clear "
                       "business purpose. Ask the employee what was bought and why.")
+    if several_days_of_meals:
+        checks.append(f"The invoice covers {nights} nights and includes meals for {meals} EUR in total. "
+                      "Check that each meal is within the limit.")
     if stays and nights <= 0:
         checks.append("The number of nights is not visible. "
                       f"Check the {limits['accommodation_per_night']} EUR per night limit.")
@@ -132,6 +152,10 @@ def decide(claim: Claim, doc: Extraction, duplicates: list[str], pdf_text: str, 
     if goods > limits["auto_approve"]:
         checks.append(f"Equipment, software and services total {goods} EUR, over the {limits['auto_approve']} EUR "
                       "limit for automatic approval. Check that the purchase was needed and agreed in advance.")
+    elif goods + totals.get(Category.OTHER, Decimal(0)) > limits["auto_approve"]:
+        checks.append(f"The document includes {totals[Category.OTHER]} EUR of costs that fit no policy category, and "
+                      f"the total is over the {limits['auto_approve']} EUR limit for automatic approval. "
+                      "Check what was bought.")
     if checks:
         return result(Decision.MANUAL_REVIEW, *checks)
 
@@ -144,7 +168,10 @@ def is_night(clock: str | None, policy: dict) -> bool:
     if not match:
         return False
     hour = int(match.group(1))
-    return hour >= policy["taxi_night"]["from_hour"] or hour < policy["taxi_night"]["to_hour"]
+    start, end = policy["taxi_night"]["from_hour"], policy["taxi_night"]["to_hour"]
+    if start <= end:  # hours that do not cross midnight, such as 0 to 5
+        return start <= hour < end
+    return hour >= start or hour < end
 
 
 def approval_reason(claim, doc, totals, per_night, goods, limits) -> str:

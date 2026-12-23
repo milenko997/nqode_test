@@ -2,6 +2,7 @@
 import argparse
 import logging
 import os
+import sys
 from collections import Counter
 from pathlib import Path
 
@@ -41,6 +42,8 @@ def main() -> None:
     results = run(claims, args.documents, policy, extractor)
     save_results(results, args.output)
     print(f"Saved {len(results)} results to {args.output}: {dict(Counter(r.decision.value for r in results))}")
+    if extractor.blocked:
+        sys.exit(f"The run is incomplete: {extractor.blocked}. Fix this and run again.")
 
 
 if __name__ == "__main__":

@@ -69,17 +69,25 @@ class Extractor:
         self._last_request = float("-inf")
         self._blocked: str | None = None
 
+    @property
+    def blocked(self) -> str | None:
+        """Why the service refuses all requests, or None."""
+        return self._blocked
+
     def extract(self, claim: Claim, pdf: bytes) -> Extraction:
         prompt = PROMPT.format(description=claim.description, policy=self.policy_text)
         cache_file = self.cache_dir / f"{self._cache_key(prompt, pdf)}.json"
         if self.use_cache and cache_file.exists():
             try:
                 return Extraction.model_validate_json(cache_file.read_text("utf-8"))
-            except ValidationError:
+            except (ValidationError, UnicodeDecodeError, OSError):
                 log.warning("Ignoring damaged cache entry %s", cache_file.name)
         extraction = self._call(prompt, pdf)
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
-        cache_file.write_text(extraction.model_dump_json(indent=2), "utf-8")
+        try:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            cache_file.write_text(extraction.model_dump_json(indent=2), "utf-8")
+        except OSError as exc:  # the answer is still good without a cache
+            log.warning("Could not write the cache: %s", exc)
         return extraction
 
     def _cache_key(self, prompt: str, pdf: bytes) -> str:
@@ -117,9 +125,9 @@ class Extractor:
                 if exc.code not in (408, 429) and exc.code < 500:
                     raise ExtractionError(f"the AI service refused the request (HTTP {exc.code})") from exc
                 problem = f"HTTP {exc.code}"
-            except httpx2.TransportError as exc:
+            except httpx2.RequestError as exc:
                 problem = f"network error ({type(exc).__name__})"
-            except ValidationError:
+            except (ValidationError, errors.UnknownApiResponseError):
                 problem = "invalid answer from the model"
             if attempt < self.max_attempts:
                 delay = min(60, 5 * 2 ** (attempt - 1)) + random.uniform(0, 2)

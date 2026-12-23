@@ -16,6 +16,8 @@ from .rules import decide, document_key, money
 
 log = logging.getLogger("expenses")
 
+CLAIM_COLUMNS = ("id", "employee", "submitted_date", "amount_eur", "description", "document")
+
 
 def load_policy(path: Path) -> dict:
     return tomllib.loads(path.read_text("utf-8"))
@@ -23,12 +25,23 @@ def load_policy(path: Path) -> dict:
 
 def load_claims(path: Path) -> list[Claim]:
     with path.open(encoding="utf-8-sig", newline="") as handle:
-        rows = list(csv.DictReader(handle))
-    claims = []
+        reader = csv.DictReader(handle)
+        rows = list(reader)
+    missing = [name for name in CLAIM_COLUMNS if name not in (reader.fieldnames or [])]
+    if missing:
+        raise SystemExit(f"{path.name}: missing columns {', '.join(missing)}")
+    claims, seen = [], set()
     for row in rows:
+        if any(row[name] is None for name in CLAIM_COLUMNS):
+            raise SystemExit(f"Claim {row['id']}: the row in {path.name} has too few values")
+        if row["id"] in seen:  # results and duplicate checks are kept per id
+            raise SystemExit(f"Claim {row['id']}: the id is used more than once in {path.name}")
+        seen.add(row["id"])
         try:
             amount = money(Decimal(row["amount_eur"]))
         except InvalidOperation:
+            amount = None
+        if amount is None or not amount.is_finite():
             raise SystemExit(f"Claim {row['id']}: invalid amount_eur {row['amount_eur']!r}")
         claims.append(Claim(row["id"], row["employee"], row["submitted_date"], amount,
                             row["description"], row["document"]))
@@ -43,11 +56,19 @@ def pdf_text(pdf: bytes) -> str:
         return ""
 
 
+def read_document(documents: Path, name: str) -> bytes:
+    """Read a claim's file. The name comes from the claim, so it must not reach outside the documents folder."""
+    path = (documents / name).resolve()
+    if not path.is_relative_to(documents.resolve()):
+        raise ExtractionError(f"the file {name} is outside the documents folder")
+    return path.read_bytes()
+
+
 def run(claims: list[Claim], documents: Path, policy: dict, extractor) -> list[Result]:
     pdfs, extracted, failed = {}, {}, {}
     for position, claim in enumerate(claims, 1):
         try:
-            pdfs[claim.id] = (documents / claim.document).read_bytes()
+            pdfs[claim.id] = read_document(documents, claim.document)
             extracted[claim.id] = extractor.extract(claim, pdfs[claim.id])
             log.info("[%d/%d] claim %s: read", position, len(claims), claim.id)
         except OSError:

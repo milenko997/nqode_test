@@ -63,6 +63,8 @@ The category is the one with the largest sum of line items. Money is calculated 
 | Claimed amount differs from the document | `REJECTED`, with the document's amount | The policy says it "must match" and names the cases for manual review; this is not one of them. |
 | Business purpose cannot be determined ("misc", "Item 1") | `MANUAL_REVIEW` | Missing information is not proof of a violation. The employee can explain. |
 | Taxi between 23:00 and 05:00 | `MANUAL_REVIEW` | "Business meeting" at 3 a.m. is doubtful but possible. This check is my addition. |
+| Meals over 30 EUR in total on a hotel invoice for several nights | `MANUAL_REVIEW` | The limit is per meal, and the code cannot tell separate meals from dishes of one meal. |
+| Costs that fit no category, total over 200 EUR | `MANUAL_REVIEW` | The policy sets no limit for them, so a large one should not pass automatically. |
 | Duplicates | `MANUAL_REVIEW` for every copy | The code cannot know which claim is the valid one. |
 | Alcohol or a personal item on a mixed receipt | `REJECTED` as a whole | The output has no way to approve part of a claim. |
 | Hotel invoice with a room, dinner and parking | Each limit applies to its own lines | The per-night limit is for the room, not for the dinner. |
@@ -73,7 +75,8 @@ Duplicates are found by identical file, and also by document number, date and to
 
 - Requests are spaced to 12 per minute, below the limit of about 15. Retries go through the same limiter.
 - HTTP 429, 5xx, network errors and invalid answers are retried up to 5 times with growing delays.
-- If the daily quota runs out, or the key or model name is wrong, the pipeline stops calling the API.
+- If the daily quota runs out, or the key or model name is wrong, the pipeline stops calling the API,
+  saves what it has and ends with exit code 1.
 - A claim that still fails goes to `MANUAL_REVIEW` with the reason. One bad document never stops the run.
 - Text in a PDF is treated as untrusted. The model has no field for a decision, and text that tries to influence the
   approval sends the claim to manual review.
