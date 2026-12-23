@@ -90,8 +90,9 @@ Duplicates are found by identical file, and also by document number, date and to
 ## Protecting against regressions
 
 Part of this already exists: `tests/expected.csv` holds the expected category, amount and decision for all 40 claims.
-I wrote it by reading the documents, before the first run of the pipeline. `evaluate.py` lists every difference and
-fails if there is any. These are my own readings of the policy, not official answers.
+The expected results were drafted with an AI assistant from the documents, before the first run, and then reviewed by
+me. `evaluate.py` lists every difference and fails if there is any. They are one reading of the policy, not official
+answers.
 
 For a prompt or model change I would:
 
