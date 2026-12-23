@@ -1,0 +1,6 @@
+google-genai
+pydantic
+python-dotenv
+pypdf
+pytest
+httpx2
